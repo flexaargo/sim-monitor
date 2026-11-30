@@ -162,16 +162,24 @@ private struct SimulatorList: View {
                 Label(store.hasLoaded ? "No Simulators" : "Loading…", systemImage: "iphone.gen3")
             } description: {
                 if store.hasLoaded {
-                    Text("Create one in Xcode under Window › Devices and Simulators.")
+                    Text("Create one in Xcode, or with `xcrun simctl create`.")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        section("Running", store.running)
-                        section("Shut Down", store.stopped)
+                    // A plain stack with one flat ForEach. A lazy stack with a ForEach per
+                    // section kept drawing rows in their old state after they changed section.
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(store.listItems) { item in
+                            switch item {
+                            case .header(let section):
+                                header(section)
+                            case .simulator(let udid):
+                                SimulatorRow(udid: udid, store: store)
+                            }
+                        }
                     }
                     .padding(.horizontal, 10)
                     .padding(.bottom, 4)
@@ -182,32 +190,20 @@ private struct SimulatorList: View {
                     }
                 }
             }
+            // Start every opening from newly built rows, scrolled to the top.
+            .id(store.openCount)
         }
     }
 
-    @ViewBuilder
-    private func section(_ title: String, _ simulators: [Simulator]) -> some View {
-        if !simulators.isEmpty {
-            SectionHeader(
-                title: title,
-                count: simulators.count,
-                isSelecting: store.isSelecting,
-                allSelected: simulators.allSatisfy { store.selection.contains($0.udid) }
-            ) { select in
-                store.setSelected(select, for: simulators)
-            }
-            ForEach(simulators) { simulator in
-                SimulatorRow(
-                    simulator: simulator,
-                    usage: store.usage[simulator.udid],
-                    pendingLabel: store.pending[simulator.udid],
-                    isExpanded: !store.isSelecting && store.expandedID == simulator.udid,
-                    isHighlighted: store.highlightedID == simulator.udid,
-                    isSelecting: store.isSelecting,
-                    isSelected: store.selection.contains(simulator.udid),
-                    store: store
-                )
-            }
+    private func header(_ section: ListSection) -> some View {
+        let simulators = store.simulators(in: section)
+        return SectionHeader(
+            title: section.title,
+            count: simulators.count,
+            isSelecting: store.isSelecting,
+            allSelected: simulators.allSatisfy { store.selection.contains($0.udid) }
+        ) { select in
+            store.setSelected(select, for: simulators)
         }
     }
 }
@@ -294,7 +290,7 @@ private struct StandardBar: View {
                 }
                 .disabled(store.runningCount == 0)
                 Button("Refresh", systemImage: "arrow.clockwise") {
-                    Task { await store.refreshList() }
+                    Task { await store.refreshList(reportingFailure: true) }
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)

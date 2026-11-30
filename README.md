@@ -23,7 +23,7 @@ lives, and the buttons to boot, stop, wipe or remove it.
 - **Resource use per simulator.** CPU and memory for every running device, plus totals.
 - **Every simulator on the machine.** Booted or shut down, with runtime, disk size, UDID
   and location.
-- **One-click actions.** Boot, shut down, restart, erase, delete, open in Simulator, show
+- **One-click actions.** Boot, shut down, restart, erase, delete, open in Device Hub, show
   in Finder.
 - **Multi-select.** Pick several simulators and boot, shut down, erase or delete them
   together.
@@ -102,7 +102,7 @@ the folder icon reveals the simulator in Finder.
 | **Boot** | Starts the simulator headless. It runs without a window until you open it. |
 | **Shut Down** | Stops the simulator and frees its memory. |
 | **Restart** | Shuts down, then boots again. |
-| **Open** | Shows the device in the Simulator app, booting it first if needed. |
+| **Open** | Shows the device in Device Hub (the Simulator app before Xcode 27), booting it first if needed. |
 | **Erase** | Removes all apps, data and settings. The simulator itself is kept, and is booted again afterwards if it was running. |
 | **Delete** | Removes the simulator and everything on it. This can't be undone. |
 

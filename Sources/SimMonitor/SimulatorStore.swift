@@ -42,7 +42,11 @@ enum SimAction: String, Identifiable {
 final class SimulatorStore {
     static let shared = SimulatorStore()
 
-    private(set) var simulators: [Simulator] = []
+    private(set) var simulators: [Simulator] = [] {
+        didSet { simulatorsByID = Dictionary(simulators.map { ($0.udid, $0) }, uniquingKeysWith: { first, _ in first }) }
+    }
+    /// Lets each row look up its own simulator, so it always draws the current state.
+    private(set) var simulatorsByID: [String: Simulator] = [:]
     private(set) var usage: [String: ResourceUsage] = [:]
     /// Progress label per simulator that has an action in flight.
     private(set) var pending: [String: String] = [:]
@@ -59,13 +63,34 @@ final class SimulatorStore {
     var selection: Set<String> = []
     /// The popover is on screen, so poll faster.
     var isVisible = false {
-        didSet { if isVisible && !oldValue { wake() } }
+        didSet {
+            guard isVisible, !oldValue else { return }
+            // Whatever happened while the popover was closed, open on fresh data.
+            // The list is rebuilt scrolled to the top, so nothing further down stays
+            // highlighted or expanded out of sight.
+            openCount += 1
+            highlightedID = nil
+            expandedID = nil
+            lastListRefresh = nil
+            viewer = Self.findViewer()
+            wake()
+        }
     }
+    /// Counts popover openings. The list is rebuilt for each one.
+    private(set) var openCount = 0
+    /// The app that shows a simulator's screen: Device Hub from Xcode 27, Simulator before.
+    private(set) var viewer: SimulatorViewer? = SimulatorStore.findViewer()
 
     private let sampler = Sampler()
     private var pollTask: Task<Void, Never>?
     private var sleepTask: Task<Void, Never>?
     private var lastListRefresh: ContinuousClock.Instant?
+    private var loader: Task<Void, Never>?
+    private var refreshesRequested = 0
+    private var refreshesCovered = 0
+    private var listFailures = 0
+    private var hasReportedListFailure = false
+    private var reportNextListFailure = false
     /// Where the pointer was at the last key press. Rows scrolling under a pointer that
     /// hasn't moved shouldn't steal the highlight from the keyboard.
     @ObservationIgnored private var pointerAtLastKeyPress: CGPoint?
@@ -100,6 +125,18 @@ final class SimulatorStore {
 
     /// Rows in the order the list shows them.
     var ordered: [Simulator] { running + stopped }
+    /// The list's contents: a header for each section that has simulators, then its rows.
+    var listItems: [ListItem] {
+        var items: [ListItem] = []
+        for (section, simulators) in [(ListSection.running, running), (.stopped, stopped)] where !simulators.isEmpty {
+            items.append(.header(section))
+            items += simulators.map { .simulator($0.udid) }
+        }
+        return items
+    }
+    func simulators(in section: ListSection) -> [Simulator] {
+        section == .running ? running : stopped
+    }
     var selected: [Simulator] { simulators.filter { selection.contains($0.udid) } }
     var running: [Simulator] { simulators.filter(\.isRunning) }
     var stopped: [Simulator] { simulators.filter { !$0.isRunning } }
@@ -130,7 +167,32 @@ final class SimulatorStore {
         }
     }
 
-    func refreshList() async {
+    /// Reloads the list from simctl. Reloads run one at a time, and a caller only returns
+    /// once a reload that started after its request has finished, so it sees the effect of
+    /// whatever it just did and an older answer can never replace a newer one. Callers that
+    /// arrive while one is running share the next one.
+    func refreshList(reportingFailure: Bool = false) async {
+        guard !isDemo else { return }
+        if reportingFailure { reportNextListFailure = true }
+        refreshesRequested += 1
+        let mine = refreshesRequested
+        while refreshesCovered < mine {
+            if let loader {
+                await loader.value
+                continue
+            }
+            let covering = refreshesRequested
+            let task = Task {
+                await loadList()
+                refreshesCovered = max(refreshesCovered, covering)
+                loader = nil
+            }
+            loader = task
+            await task.value
+        }
+    }
+
+    private func loadList() async {
         guard !isDemo else { return }
         lastListRefresh = .now
         do {
@@ -144,10 +206,19 @@ final class SimulatorStore {
                 if let id = expandedID, !ids.contains(id) { expandedID = nil }
             }
             hasLoaded = true
+            listFailures = 0
+            hasReportedListFailure = false
+            reportNextListFailure = false
         } catch {
-            if !hasLoaded {
+            // One failed poll isn't worth a banner, but a list that stays stale is, once.
+            // A refresh the user asked for always reports.
+            listFailures += 1
+            let isStale = listFailures >= 3 && !hasReportedListFailure
+            if !hasLoaded || isStale || reportNextListFailure {
                 errorMessage = "Couldn't list simulators: \(error.localizedDescription)"
+                hasReportedListFailure = true
             }
+            reportNextListFailure = false
         }
     }
 
@@ -322,18 +393,42 @@ final class SimulatorStore {
         }
     }
 
-    /// Brings the device up in Simulator.app, booting it first if needed.
-    func showInSimulator(_ simulator: Simulator) {
+    /// Shows the device's screen in Device Hub (or Simulator, before Xcode 27), booting it
+    /// first if needed.
+    func open(_ simulator: Simulator) {
         let udid = simulator.udid
-        Task {
-            if !simulator.isRunning { try? await Simctl.boot(udid) }
-            do {
-                try await Simctl.runTool("/usr/bin/open", ["-a", "Simulator", "--args", "-CurrentDeviceUDID", udid])
-            } catch {
-                errorMessage = "Couldn't open Simulator: \(error.localizedDescription)"
-            }
-            await refreshList()
+        guard pending[udid] == nil else { return }
+        guard let viewer = Self.findViewer() else {
+            errorMessage = "Couldn't find Device Hub or Simulator. Open Xcode once so it can finish installing."
+            return
         }
+        self.viewer = viewer
+        let needsBoot = !simulator.isRunning
+        if needsBoot { pending[udid] = SimAction.boot.progressTitle }
+        Task {
+            do {
+                if needsBoot { try await Simctl.boot(udid) }
+                try await viewer.show(udid)
+            } catch {
+                errorMessage = "Couldn't open “\(simulator.name)” in \(viewer.name): \(error.localizedDescription)"
+            }
+            if needsBoot {
+                await refreshList()
+                pending[udid] = nil
+                wake()
+            }
+        }
+    }
+
+    private static func findViewer() -> SimulatorViewer? {
+        let workspace = NSWorkspace.shared
+        if let url = workspace.urlForApplication(withBundleIdentifier: "com.apple.dt.Devices") {
+            return SimulatorViewer(kind: .deviceHub, applicationURL: url)
+        }
+        if let url = workspace.urlForApplication(withBundleIdentifier: "com.apple.iphonesimulator") {
+            return SimulatorViewer(kind: .simulator, applicationURL: url)
+        }
+        return nil
     }
 
     func revealInFinder(_ simulator: Simulator) {
@@ -344,6 +439,50 @@ final class SimulatorStore {
     func copy(_ string: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(string, forType: .string)
+    }
+}
+
+enum ListSection: String {
+    case running, stopped
+
+    var title: String { self == .running ? "Running" : "Shut Down" }
+}
+
+/// One line of the list. Headers and rows share a single flat sequence so a simulator that
+/// boots or shuts down moves within it, instead of leaving one container for another.
+enum ListItem: Identifiable, Hashable {
+    case header(ListSection)
+    case simulator(String)
+
+    var id: String {
+        switch self {
+        case .header(let section): "section:\(section.rawValue)"
+        case .simulator(let udid): udid
+        }
+    }
+}
+
+struct SimulatorViewer: Sendable {
+    enum Kind: Sendable { case deviceHub, simulator }
+
+    var kind: Kind
+    var applicationURL: URL
+
+    var name: String { kind == .deviceHub ? "Device Hub" : "Simulator" }
+
+    @MainActor
+    func show(_ udid: String) async throws {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        switch kind {
+        case .deviceHub:
+            // Device Hub opens a window for the device when asked through its URL scheme.
+            guard let url = URL(string: "devices://device/open?id=\(udid)") else { return }
+            _ = try await NSWorkspace.shared.open([url], withApplicationAt: applicationURL, configuration: configuration)
+        case .simulator:
+            configuration.arguments = ["-CurrentDeviceUDID", udid]
+            _ = try await NSWorkspace.shared.openApplication(at: applicationURL, configuration: configuration)
+        }
     }
 }
 

@@ -27,14 +27,6 @@ enum Snapshot {
             } else {
                 try? await Task.sleep(for: .seconds(2))
             }
-            if let row = environment["SIMMONITOR_EXPAND"].flatMap(Int.init), store.ordered.indices.contains(row) {
-                store.expandedID = store.ordered[row].udid
-            }
-            if let count = environment["SIMMONITOR_SELECT"].flatMap(Int.init) {
-                store.beginSelecting()
-                store.selection = Set(store.ordered.prefix(count).map(\.udid))
-            }
-
             let margin: CGFloat = 48
             let content = NSSize(width: 440, height: 620)
             let backdrop = NSWindow(
@@ -73,6 +65,16 @@ enum Snapshot {
             NSApp.activate(ignoringOtherApps: true)
             panel.makeKey()
             windows = [backdrop, panel]
+
+            // Opening the popover collapses any expanded row, so set these up once it's showing.
+            try? await Task.sleep(for: .milliseconds(500))
+            if let row = environment["SIMMONITOR_EXPAND"].flatMap(Int.init), store.ordered.indices.contains(row) {
+                store.expandedID = store.ordered[row].udid
+            }
+            if let count = environment["SIMMONITOR_SELECT"].flatMap(Int.init) {
+                store.beginSelecting()
+                store.selection = Set(store.ordered.prefix(count).map(\.udid))
+            }
 
             try? await Task.sleep(for: .seconds(2))
             for key in environment["SIMMONITOR_KEYS"] ?? "" {

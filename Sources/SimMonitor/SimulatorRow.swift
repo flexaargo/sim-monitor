@@ -1,7 +1,30 @@
 import SimMonitorCore
 import SwiftUI
 
+/// One simulator in the list. It reads everything it shows straight from the store, so it
+/// redraws whenever that changes no matter what the list around it is doing.
 struct SimulatorRow: View {
+    let udid: String
+    let store: SimulatorStore
+
+    var body: some View {
+        if let simulator = store.simulatorsByID[udid] {
+            SimulatorRowContent(
+                simulator: simulator,
+                usage: store.usage[udid],
+                pendingLabel: store.pending[udid],
+                isExpanded: !store.isSelecting && store.expandedID == udid,
+                isHighlighted: store.highlightedID == udid,
+                isSelecting: store.isSelecting,
+                isSelected: store.selection.contains(udid),
+                viewerName: store.viewer?.name,
+                store: store
+            )
+        }
+    }
+}
+
+private struct SimulatorRowContent: View {
     let simulator: Simulator
     let usage: ResourceUsage?
     let pendingLabel: String?
@@ -9,6 +32,8 @@ struct SimulatorRow: View {
     let isHighlighted: Bool
     let isSelecting: Bool
     let isSelected: Bool
+    /// "Device Hub" or "Simulator", or nil when neither is installed.
+    let viewerName: String?
     let store: SimulatorStore
 
     @State private var confirming: SimAction?
@@ -26,7 +51,6 @@ struct SimulatorRow: View {
                 .strokeBorder(.tint.opacity(isSelected && isHighlighted ? 0.6 : 0), lineWidth: 1)
         }
         .onHover { if $0 { store.pointerEntered(simulator.udid) } }
-        .id(simulator.udid)
         .contextMenu { contextMenu }
         .onChange(of: isExpanded) { _, expanded in
             if !expanded { confirming = nil }
@@ -205,10 +229,10 @@ struct SimulatorRow: View {
                     .disabled(!simulator.isAvailable)
             }
             Button("Open") {
-                store.showInSimulator(simulator)
+                store.open(simulator)
             }
-            .disabled(!simulator.isAvailable)
-            .help("Show this device in the Simulator app")
+            .disabled(!simulator.isAvailable || viewerName == nil)
+            .help(viewerName.map { "Show this device in \($0)" } ?? "Needs Xcode's Device Hub or Simulator")
             Spacer(minLength: 0)
             actionButton(.erase)
                 .disabled(!simulator.isAvailable)
@@ -267,8 +291,8 @@ struct SimulatorRow: View {
             Button("Boot") { store.perform(.boot, on: simulator) }
                 .disabled(!simulator.isAvailable)
         }
-        Button("Open in Simulator") { store.showInSimulator(simulator) }
-            .disabled(!simulator.isAvailable)
+        Button("Open in \(viewerName ?? "Device Hub")") { store.open(simulator) }
+            .disabled(!simulator.isAvailable || viewerName == nil || pendingLabel != nil)
         Divider()
         Button("Select") {
             withAnimation(.snappy(duration: 0.2)) { store.beginSelecting(with: simulator.udid) }

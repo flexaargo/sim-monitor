@@ -87,8 +87,12 @@ import Testing
         #expect(usage.memoryBytes > 10_000_000)
         #expect(usage.cpuPercent >= 0)
 
+        // Repeating an action that already took effect isn't an error.
+        try await Simctl.boot(udid)
+
         try await Simctl.shutdown(udid)
         #expect(try await Simctl.list().first { $0.udid == udid }?.state == .shutdown)
+        try await Simctl.shutdown(udid)
         #expect(sampler.sample()[udid] == nil)
 
         try await Simctl.erase(udid)
@@ -97,5 +101,41 @@ import Testing
     } catch {
         try? await Simctl.delete(udid)
         throw error
+    }
+}
+
+@Test func recognizesDevicesAlreadyInTheWantedState() {
+    let message = """
+        An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405):
+        Unable to shutdown device in current state: Shutdown
+        """
+    #expect(Simctl.isAlreadyInState("Shutdown", message: message))
+    #expect(!Simctl.isAlreadyInState("Booted", message: message))
+    #expect(!Simctl.isAlreadyInState("Shutdown", message: "Invalid device: 1234"))
+}
+
+@Test func stopsToolsThatTakeTooLong() async throws {
+    let start = ContinuousClock.now
+    await #expect(throws: SimctlError.self) {
+        try await Simctl.runTool("/bin/sleep", ["30"], timeout: .milliseconds(300))
+    }
+    #expect(ContinuousClock.now - start < .seconds(5))
+}
+
+/// A tool that leaves something running in the background must not hold up its caller.
+@Test func returnsWhenAToolLeavesABackgroundProcessBehind() async throws {
+    let start = ContinuousClock.now
+    let output = try await Simctl.runTool("/bin/sh", ["-c", "sleep 20 & echo done"], timeout: .seconds(10))
+    #expect(String(decoding: output, as: UTF8.self) == "done\n")
+    #expect(ContinuousClock.now - start < .seconds(5))
+}
+
+@Test func reportsWhatAFailingToolPrinted() async throws {
+    do {
+        try await Simctl.runTool("/bin/sh", ["-c", "echo nope >&2; exit 3"])
+        Issue.record("expected a failure")
+    } catch let error as SimctlError {
+        #expect(error.status == 3)
+        #expect(error.message == "nope")
     }
 }

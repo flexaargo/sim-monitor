@@ -15,7 +15,7 @@ public enum Simctl {
     // MARK: Listing
 
     public static func list() async throws -> [Simulator] {
-        try parseList(try await run(["list", "-j"]))
+        try parseList(try await run(["list", "-j"], timeout: listTimeout))
     }
 
     public static func parseList(_ data: Data) throws -> [Simulator] {
@@ -78,12 +78,29 @@ public enum Simctl {
 
     // MARK: Actions
 
+    /// Boots the device. A device that is already booted counts as success.
     public static func boot(_ udid: String) async throws {
-        try await run(["boot", udid])
+        try await run(["boot", udid], toleratingState: "Booted")
     }
 
+    /// Shuts the device down. A device that is already shut down counts as success.
     public static func shutdown(_ udid: String) async throws {
-        try await run(["shutdown", udid])
+        try await run(["shutdown", udid], toleratingState: "Shutdown")
+    }
+
+    /// Other tools boot and shut down simulators too, so by the time a command runs the
+    /// device may already be where we wanted it. simctl reports that as a failure.
+    private static func run(_ arguments: [String], toleratingState state: String) async throws {
+        do {
+            try await run(arguments)
+        } catch let error as SimctlError where isAlreadyInState(state, message: error.message) {
+            return
+        }
+    }
+
+    /// Matches "Unable to boot device in current state: Booted".
+    static func isAlreadyInState(_ state: String, message: String) -> Bool {
+        message.localizedCaseInsensitiveContains("current state: \(state)")
     }
 
     public static func shutdownAll() async throws {
@@ -105,55 +122,75 @@ public enum Simctl {
 
     // MARK: Process plumbing
 
-    @discardableResult
-    public static func run(_ arguments: [String]) async throws -> Data {
-        try await runTool("/usr/bin/xcrun", ["simctl"] + arguments)
-    }
+    /// Listing is quick. Anything slower than this means CoreSimulator is wedged.
+    public static let listTimeout: Duration = .seconds(20)
+    /// Booting a device for the first time after an OS update can take minutes.
+    public static let actionTimeout: Duration = .seconds(180)
 
     @discardableResult
-    public static func runTool(_ path: String, _ arguments: [String]) async throws -> Data {
+    public static func run(_ arguments: [String], timeout: Duration = actionTimeout) async throws -> Data {
+        try await runTool("/usr/bin/xcrun", ["simctl"] + arguments, timeout: timeout)
+    }
+
+    /// Runs a tool and returns what it printed. Gives up and kills it after `timeout`,
+    /// so a stuck tool can never leave the caller waiting forever.
+    @discardableResult
+    public static func runTool(_ path: String, _ arguments: [String], timeout: Duration = actionTimeout) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result { try runBlocking(path, arguments) })
+                continuation.resume(with: Result { try runBlocking(path, arguments, timeout: timeout) })
             }
         }
     }
 
-    private static func runBlocking(_ path: String, _ arguments: [String]) throws -> Data {
+    private static func runBlocking(_ path: String, _ arguments: [String], timeout: Duration) throws -> Data {
+        // Output goes to files rather than pipes. Reading a pipe to its end waits for every
+        // process holding it, including anything the tool left running in the background.
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SimMonitor-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outputURL = directory.appendingPathComponent("stdout")
+        let errorURL = directory.appendingPathComponent("stderr")
+        FileManager.default.createFile(atPath: outputURL.path, contents: nil)
+        FileManager.default.createFile(atPath: errorURL.path, contents: nil)
+        let output = try FileHandle(forWritingTo: outputURL)
+        let errors = try FileHandle(forWritingTo: errorURL)
+        defer {
+            try? output.close()
+            try? errors.close()
+        }
+
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.standardOutput = stdout
-        process.standardError = stderr
+        process.standardOutput = output
+        process.standardError = errors
         process.standardInput = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         try process.run()
 
-        // Drain stderr on another thread so neither pipe can fill up and stall the child.
-        let errorBox = DataBox()
-        let group = DispatchGroup()
-        DispatchQueue.global(qos: .utility).async(group: group) {
-            errorBox.data = stderr.fileHandleForReading.readDataToEndOfFile()
-        }
-        let output = stdout.fileHandleForReading.readDataToEndOfFile()
-        group.wait()
-        process.waitUntilExit()
-
-        guard process.terminationStatus == 0 else {
-            let message = String(decoding: errorBox.data, as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+        let command = ([(path as NSString).lastPathComponent] + arguments).joined(separator: " ")
+        let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
+        if exited.wait(timeout: .now() + seconds) == .timedOut {
+            process.terminate()
+            if exited.wait(timeout: .now() + 2) == .timedOut {
+                kill(process.processIdentifier, SIGKILL)
+                exited.wait()
+            }
             throw SimctlError(
-                command: ([(path as NSString).lastPathComponent] + arguments).joined(separator: " "),
-                status: process.terminationStatus,
-                message: message
+                command: command, status: -1,
+                message: "`\(command)` didn't finish within \(timeout.formatted(.units(allowed: [.minutes, .seconds, .milliseconds], width: .wide))) and was stopped."
             )
         }
-        return output
-    }
 
-    private final class DataBox: @unchecked Sendable {
-        var data = Data()
+        guard process.terminationStatus == 0 else {
+            let message = String(decoding: (try? Data(contentsOf: errorURL)) ?? Data(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            throw SimctlError(command: command, status: process.terminationStatus, message: message)
+        }
+        return try Data(contentsOf: outputURL)
     }
 
     // MARK: JSON shapes
