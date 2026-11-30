@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Observation
 import SimMonitorCore
 
@@ -61,6 +62,12 @@ final class SimulatorStore {
         didSet { if !isSelecting { selection = [] } }
     }
     var selection: Set<String> = []
+    /// The New Simulator form is showing in place of the list.
+    var isCreating = false
+    /// A `simctl create` is running.
+    private(set) var isSubmittingCreation = false
+    /// A simulator created while the popover was closed, to reveal when it opens.
+    @ObservationIgnored private var revealOnOpen: String?
     /// The popover is on screen, so poll faster.
     var isVisible = false {
         didSet {
@@ -69,8 +76,10 @@ final class SimulatorStore {
             // The list is rebuilt scrolled to the top, so nothing further down stays
             // highlighted or expanded out of sight.
             openCount += 1
-            highlightedID = nil
-            expandedID = nil
+            if !isSubmittingCreation { isCreating = false }
+            highlightedID = revealOnOpen
+            expandedID = revealOnOpen
+            revealOnOpen = nil
             lastListRefresh = nil
             viewer = Self.findViewer()
             wake()
@@ -305,6 +314,32 @@ final class SimulatorStore {
         case .delete:
             if simulator.isRunning { try? await Simctl.shutdown(udid) }
             try await Simctl.delete(udid)
+        }
+    }
+
+    /// Creates a simulator, then returns to the list with the new one highlighted and
+    /// expanded. On failure the form stays up and the error shows in the banner.
+    func create(name: String, deviceType: DeviceType, runtime: Runtime) {
+        guard !isSubmittingCreation, !isDemo else { return }
+        isSubmittingCreation = true
+        Task {
+            defer { isSubmittingCreation = false }
+            do {
+                let udid = try await Simctl.create(name: name, deviceType: deviceType.identifier, runtime: runtime.identifier)
+                await refreshList()
+                let found = simulatorsByID[udid] != nil
+                withAnimation(.snappy(duration: 0.2)) {
+                    isCreating = false
+                    if found {
+                        highlightedID = udid
+                        expandedID = udid
+                    }
+                }
+                if found && !isVisible { revealOnOpen = udid }
+                wake()
+            } catch {
+                errorMessage = "Couldn't create “\(name)”: \(error.localizedDescription)"
+            }
         }
     }
 

@@ -98,3 +98,44 @@ public struct ResourceUsage: Hashable, Sendable {
         )
     }
 }
+
+/// A kind of device a simulator can be made from, such as "iPhone 18 Pro".
+public struct DeviceType: Identifiable, Hashable, Sendable {
+    public var identifier: String
+    public var name: String
+    public var family: Simulator.Family
+
+    public init(identifier: String, name: String, family: Simulator.Family) {
+        self.identifier = identifier
+        self.name = name
+        self.family = family
+    }
+
+    public var id: String { identifier }
+}
+
+/// An installed OS a simulator can run, such as "iOS 27.2", with the device types it supports.
+public struct Runtime: Identifiable, Hashable, Sendable {
+    public var identifier: String
+    public var name: String
+    public var platform: String
+    public var version: String
+    public var buildVersion: String
+    public var isAvailable: Bool
+    public var deviceTypes: [DeviceType]
+
+    public init(
+        identifier: String, name: String, platform: String, version: String, buildVersion: String,
+        isAvailable: Bool = true, deviceTypes: [DeviceType]
+    ) {
+        self.identifier = identifier
+        self.name = name
+        self.platform = platform
+        self.version = version
+        self.buildVersion = buildVersion
+        self.isAvailable = isAvailable
+        self.deviceTypes = deviceTypes
+    }
+
+    public var id: String { identifier }
+}

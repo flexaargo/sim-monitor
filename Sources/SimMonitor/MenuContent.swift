@@ -7,7 +7,7 @@ struct MenuContent: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        SimulatorList(store: store)
+        main
             .safeAreaBar(edge: .top, spacing: 0) {
                 VStack(spacing: 8) {
                     SummaryHeader(
@@ -24,12 +24,6 @@ struct MenuContent: View {
                 .padding(.top, 10)
                 .padding(.bottom, 4)
             }
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                BottomBar(store: store)
-                    .padding(.horizontal, 10)
-                    .padding(.top, 6)
-                    .padding(.bottom, 10)
-            }
             .frame(width: 440, height: 620)
             .focusable()
             .focused($isFocused)
@@ -40,9 +34,31 @@ struct MenuContent: View {
                 isFocused = true
             }
             .onDisappear { store.isVisible = false }
+            // Leaving the form removes whatever field had focus, so take it back for the
+            // list's keys.
+            .onChange(of: store.isCreating) {
+                if !store.isCreating { isFocused = true }
+            }
+    }
+
+    @ViewBuilder private var main: some View {
+        if store.isCreating {
+            // Brings its own bottom bar with Cancel and Create.
+            NewSimulatorView(store: store)
+        } else {
+            SimulatorList(store: store)
+                .safeAreaBar(edge: .bottom, spacing: 0) {
+                    BottomBar(store: store)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 6)
+                        .padding(.bottom, 10)
+                }
+        }
     }
 
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
+        // The form's own controls take the keys while it's up.
+        guard !store.isCreating else { return .ignored }
         let highlighted = store.highlightedID
         switch press.key {
         case .upArrow:
@@ -70,6 +86,8 @@ struct MenuContent: View {
             } else {
                 return .ignored
             }
+        case "n" where press.modifiers.contains(.command):
+            withAnimation(.snappy(duration: 0.2)) { store.isCreating = true }
         case "a" where press.modifiers.contains(.command):
             withAnimation(.snappy(duration: 0.2)) {
                 store.setSelected(true, for: store.simulators)
@@ -162,7 +180,13 @@ private struct SimulatorList: View {
                 Label(store.hasLoaded ? "No Simulators" : "Loading…", systemImage: "iphone.gen3")
             } description: {
                 if store.hasLoaded {
-                    Text("Create one in Xcode, or with `xcrun simctl create`.")
+                    Text("Simulators you make here or in Xcode show up in this list.")
+                }
+            } actions: {
+                if store.hasLoaded {
+                    Button("New Simulator…") {
+                        withAnimation(.snappy(duration: 0.2)) { store.isCreating = true }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -187,6 +211,12 @@ private struct SimulatorList: View {
                 .onChange(of: store.keyboardMoveCount) {
                     if let id = store.highlightedID {
                         proxy.scrollTo(id)
+                    }
+                }
+                .onAppear {
+                    // Coming back from the New Simulator form, show the one just made.
+                    if let id = store.highlightedID {
+                        proxy.scrollTo(id, anchor: .center)
                     }
                 }
             }
@@ -284,6 +314,10 @@ private struct StandardBar: View {
                 }
                 .disabled(store.simulators.isEmpty)
                 .help("Select several simulators to act on at once")
+                Button("New", systemImage: "plus") {
+                    withAnimation(.snappy(duration: 0.2)) { store.isCreating = true }
+                }
+                .help("Create a new simulator (⌘N)")
                 Spacer()
                 Button("Shut Down All", systemImage: "power") {
                     isConfirmingShutdownAll = true

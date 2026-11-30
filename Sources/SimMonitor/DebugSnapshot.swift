@@ -10,7 +10,8 @@ import SwiftUI
 /// - `SIMMONITOR_DEBUG_WINDOW=1` turns it on.
 /// - `SIMMONITOR_DEMO=1` replaces the real simulators with sample data.
 /// - `SIMMONITOR_EXPAND=<n>` expands the nth row, `SIMMONITOR_SELECT=<n>` selects the first n.
-/// - `SIMMONITOR_KEYS` types keys into it: `d`/`u` arrows, `S` shift-down, `s` space.
+/// - `SIMMONITOR_NEW=1` shows the New Simulator form.
+/// - `SIMMONITOR_KEYS` types keys into it: `d`/`u` arrows, `S` shift-down, `s` space, `r` return.
 @MainActor
 enum Snapshot {
     private static var windows: [NSWindow] = []
@@ -71,6 +72,9 @@ enum Snapshot {
             if let row = environment["SIMMONITOR_EXPAND"].flatMap(Int.init), store.ordered.indices.contains(row) {
                 store.expandedID = store.ordered[row].udid
             }
+            if environment["SIMMONITOR_NEW"] != nil {
+                store.isCreating = true
+            }
             if let count = environment["SIMMONITOR_SELECT"].flatMap(Int.init) {
                 store.beginSelecting()
                 store.selection = Set(store.ordered.prefix(count).map(\.udid))
@@ -82,6 +86,7 @@ enum Snapshot {
                 case "u": (126, "\u{F700}", [.function, .numericPad])
                 case "S": (125, "\u{F701}", [.function, .numericPad, .shift])
                 case "s": (49, " ", [])
+                case "r": (36, "\r", [])
                 default: (125, "\u{F701}", [.function, .numericPad])
                 }
                 if let event = NSEvent.keyEvent(

@@ -76,7 +76,57 @@ public enum Simctl {
         return last.replacingOccurrences(of: "-", with: " ")
     }
 
+    /// Installed runtimes, newest first within each platform, each with the device types it supports.
+    public static func runtimes() async throws -> [Runtime] {
+        try parseRuntimes(try await run(["list", "runtimes", "-j"], timeout: listTimeout))
+    }
+
+    public static func parseRuntimes(_ data: Data) throws -> [Runtime] {
+        let list = try JSONDecoder().decode(RuntimesOutput.self, from: data)
+        let runtimes = list.runtimes.map { runtime in
+            Runtime(
+                identifier: runtime.identifier,
+                name: runtime.name,
+                platform: runtime.platform ?? runtime.name.split(separator: " ").first.map(String.init) ?? "",
+                version: runtime.version ?? "",
+                buildVersion: runtime.buildversion ?? "",
+                isAvailable: runtime.isAvailable ?? true,
+                deviceTypes: (runtime.supportedDeviceTypes ?? []).map {
+                    DeviceType(
+                        identifier: $0.identifier,
+                        name: $0.name,
+                        family: .init(productFamily: $0.productFamily, deviceTypeIdentifier: $0.identifier)
+                    )
+                }
+            )
+        }
+        return runtimes.sorted { a, b in
+            if a.platform != b.platform {
+                return platformOrder(a.platform) < platformOrder(b.platform)
+            }
+            switch a.version.compare(b.version, options: .numeric) {
+            case .orderedDescending: return true
+            case .orderedAscending: return false
+            // A runtime made for one device can share a version with the general one.
+            case .orderedSame: return a.deviceTypes.count > b.deviceTypes.count
+            }
+        }
+    }
+
+    /// iOS first, the way Xcode lists them.
+    private static func platformOrder(_ platform: String) -> Int {
+        ["iOS", "watchOS", "tvOS", "visionOS", "xrOS"].firstIndex(of: platform) ?? 99
+    }
+
     // MARK: Actions
+
+    /// Creates a simulator and returns its UDID.
+    public static func create(name: String, deviceType: String, runtime: String) async throws -> String {
+        let output = String(decoding: try await run(["create", name, deviceType, runtime]), as: UTF8.self)
+        // The UDID is the last thing printed.
+        return output.split(whereSeparator: \.isNewline).last
+            .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+    }
 
     /// Boots the device. A device that is already booted counts as success.
     public static func boot(_ udid: String) async throws {
@@ -197,8 +247,8 @@ public enum Simctl {
 
     private struct ListOutput: Decodable {
         var devices: [String: [Device]]
-        var runtimes: [Runtime]?
-        var devicetypes: [DeviceType]?
+        var runtimes: [RuntimeJSON]?
+        var devicetypes: [DeviceTypeJSON]?
     }
 
     private struct Device: Decodable {
@@ -214,12 +264,26 @@ public enum Simctl {
         var lastUsedAt: Date?
     }
 
-    private struct Runtime: Decodable {
+    private struct RuntimeJSON: Decodable {
         var identifier: String
         var name: String
     }
 
-    private struct DeviceType: Decodable {
+    private struct RuntimesOutput: Decodable {
+        var runtimes: [RuntimeEntry]
+    }
+
+    private struct RuntimeEntry: Decodable {
+        var identifier: String
+        var name: String
+        var platform: String?
+        var version: String?
+        var buildversion: String?
+        var isAvailable: Bool?
+        var supportedDeviceTypes: [DeviceTypeJSON]?
+    }
+
+    private struct DeviceTypeJSON: Decodable {
         var identifier: String
         var name: String
         var productFamily: String?

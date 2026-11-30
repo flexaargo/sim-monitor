@@ -66,14 +66,15 @@ import Testing
 /// Exercises the real `simctl` and process table. Creates and removes its own device so it
 /// never touches simulators that are already on the machine.
 @Test func lifecycleAgainstRealSimctl() async throws {
-    let existing = try await Simctl.list()
-    guard let template = existing.first(where: { $0.isAvailable && $0.family == .iPhone }) else { return }
+    let runtimes = try await Simctl.runtimes()
+    guard let runtime = runtimes.first(where: { $0.isAvailable && $0.deviceTypes.contains { $0.family == .iPhone } }),
+          let deviceType = runtime.deviceTypes.first(where: { $0.family == .iPhone }) else { return }
 
     let name = "SimMonitor Test \(UUID().uuidString.prefix(6))"
-    let created = try await Simctl.run(["create", name, template.deviceTypeName, template.runtimeIdentifier])
-    let udid = String(decoding: created, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    let udid = try await Simctl.create(name: name, deviceType: deviceType.identifier, runtime: runtime.identifier)
 
     do {
+        #expect(try await Simctl.list().first { $0.udid == udid }?.name == name)
         var sampler = ProcessSampler()
         #expect(sampler.sample()[udid] == nil)
 
@@ -138,4 +139,44 @@ import Testing
         #expect(error.status == 3)
         #expect(error.message == "nope")
     }
+}
+
+@Test func parsesRuntimes() throws {
+    let json = """
+    {
+      "runtimes": [
+        {
+          "identifier": "com.apple.CoreSimulator.SimRuntime.watchOS-27-0", "name": "watchOS 27.0",
+          "platform": "watchOS", "version": "27.0", "buildversion": "24R1", "isAvailable": true,
+          "supportedDeviceTypes": [
+            {"identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3", "name": "Apple Watch Ultra 3", "productFamily": "Apple Watch"}
+          ]
+        },
+        {
+          "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-9-3", "name": "iOS 9.3",
+          "platform": "iOS", "version": "9.3", "buildversion": "13E233", "isAvailable": false
+        },
+        {
+          "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2", "name": "iOS 27.2",
+          "platform": "iOS", "version": "27.2", "buildversion": "24B8117", "isAvailable": true,
+          "supportedDeviceTypes": [
+            {"identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro", "name": "iPhone 18 Pro", "productFamily": "iPhone"},
+            {"identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11", "name": "iPad Air 11-inch", "productFamily": "iPad"}
+          ]
+        }
+      ]
+    }
+    """
+    let runtimes = try Simctl.parseRuntimes(Data(json.utf8))
+    // iOS first, newest first (numerically, so 27.2 sorts above 9.3).
+    #expect(runtimes.map(\.name) == ["iOS 27.2", "iOS 9.3", "watchOS 27.0"])
+    #expect(runtimes[0].deviceTypes.map(\.family) == [.iPhone, .iPad])
+    #expect(runtimes[1].isAvailable == false)
+    #expect(runtimes[1].deviceTypes.isEmpty)
+    #expect(runtimes[2].deviceTypes.first?.family == .watch)
+}
+
+@Test func parsesTheRealRuntimeList() async throws {
+    let runtimes = try await Simctl.runtimes()
+    #expect(runtimes.allSatisfy { !$0.identifier.isEmpty && !$0.platform.isEmpty })
 }

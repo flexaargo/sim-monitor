@@ -23,6 +23,7 @@ lives, and the buttons to boot, stop, wipe or remove it.
 - **Resource use per simulator.** CPU and memory for every running device, plus totals.
 - **Every simulator on the machine.** Booted or shut down, with runtime, disk size, UDID
   and location.
+- **Create simulators.** Pick an OS, a device and a name, without opening Xcode.
 - **One-click actions.** Boot, shut down, restart, erase, delete, open in Device Hub, show
   in Finder.
 - **Multi-select.** Pick several simulators and boot, shut down, erase or delete them
@@ -109,6 +110,18 @@ the folder icon reveals the simulator in Finder.
 Erase and Delete ask for confirmation in place before doing anything. The same actions are
 available by right-clicking a row.
 
+### Creating a simulator
+
+Click **+ New** (or press ⌘N) to swap the list for a short form:
+
+- **OS** lists every installed runtime, grouped by platform, newest first.
+- **Device** lists the device types that OS supports, grouped by family.
+- **Name** defaults to the device's name. Type your own to keep it when you change device.
+
+Press **Create** or Return. When it's done you're back on the list with the new simulator
+highlighted and expanded, ready to boot. If a runtime you want is missing, install it in
+Xcode under Settings → Components.
+
 ### Working with several at once
 
 <p align="center">
@@ -136,7 +149,8 @@ anything.
 | Space or Return | Expand the highlighted row, or tick it in selection mode |
 | → ← | Expand or collapse the highlighted row |
 | ⌘A | Select all |
-| Esc | Leave selection mode, or collapse the open row |
+| ⌘N | New simulator |
+| Esc | Leave selection mode, collapse the open row, or cancel the New Simulator form |
 | ⌘Q | Quit |
 
 ### The ••• menu
