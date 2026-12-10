@@ -176,9 +176,9 @@ final class SimulatorStore {
     var unavailableCount: Int { simulators.count { !$0.isAvailable } }
     var totalUsage: ResourceUsage { usage.values.reduce(ResourceUsage(), +) }
     var totalDiskBytes: Int64 { simulators.reduce(0) { $0 + $1.dataSize } }
-    /// Clones that are safe to delete. A booted clone belongs to a test that's running.
+    /// Clones that are safe to delete.
     var deletableClones: [Simulator] {
-        clones.filter { $0.state == .shutdown && pending[$0.udid] == nil }
+        clones.filter { pending[$0.udid] == nil && !$0.isCloneInUse(among: clones) }
     }
 
     // MARK: Polling
@@ -462,49 +462,61 @@ final class SimulatorStore {
         deleteClones([clone])
     }
 
-    /// Deletes every test clone that's shut down. Booted ones are in use and are left alone.
-    func deleteShutDownClones() {
-        deleteClones(deletableClones)
-    }
-
-    private func deleteClones(_ candidates: [Simulator]) {
-        let candidates = candidates.filter { $0.state == .shutdown && pending[$0.udid] == nil }
+    /// Deletes these test clones, the ones a confirmation listed. Any a test has started
+    /// using since are left alone.
+    func deleteClones(_ candidates: [Simulator]) {
+        let candidates = candidates.filter { pending[$0.udid] == nil && !$0.isCloneInUse(among: clones) }
         guard !candidates.isEmpty, !isDemo else { return }
         for clone in candidates { pending[clone.udid] = SimAction.delete.progressTitle }
         Task {
-            // A test run may have booted one since the list was read; simctl would shut it
-            // down and delete it from under the test. Check again just before deleting.
-            let current = await Self.listClones()
-            let stillShutDown = Set((current ?? []).filter { $0.state == .shutdown }.map(\.udid))
-            let targets = candidates.filter { stillShutDown.contains($0.udid) }
-            let failures = await withTaskGroup(of: String?.self) { group in
-                // Hundreds at once would swamp CoreSimulator, so a few at a time.
-                var remaining = targets[...]
-                func addNext() {
-                    guard let clone = remaining.popFirst() else { return }
-                    group.addTask {
-                        do {
-                            try await Simctl.delete(clone.udid, in: .testClones)
-                            return nil
-                        } catch {
-                            return "“\(clone.name)”: \(error.localizedDescription)"
+            // A test run may boot a clone at any time, and simctl would shut it down and
+            // delete it from under the test. So delete a few at a time (hundreds at once
+            // would swamp CoreSimulator) and re-read the set just before each batch.
+            var failures: [String] = []
+            var attempted = 0
+            var listFailed = false
+            var batchesChecked = 0
+            for batch in stride(from: 0, to: candidates.count, by: 4).map({ candidates[$0..<min($0 + 4, candidates.count)] }) {
+                guard let current = await Self.listClones() else {
+                    listFailed = true
+                    break
+                }
+                batchesChecked += 1
+                let free = Set(current.filter { !$0.isCloneInUse(among: current) }.map(\.udid))
+                let targets = batch.filter { free.contains($0.udid) }
+                attempted += targets.count
+                failures += await withTaskGroup(of: String?.self) { group in
+                    for clone in targets {
+                        group.addTask {
+                            do {
+                                try await Simctl.delete(clone.udid, in: .testClones)
+                                return nil
+                            } catch {
+                                return "“\(clone.name)”: \(error.localizedDescription)"
+                            }
                         }
                     }
+                    var failures: [String] = []
+                    for await failure in group {
+                        if let failure { failures.append(failure) }
+                    }
+                    return failures
                 }
-                for _ in 0..<4 { addNext() }
-                var failures: [String] = []
-                for await failure in group {
-                    if let failure { failures.append(failure) }
-                    addNext()
-                }
-                return failures
             }
-            if current == nil {
-                errorMessage = "Couldn't list test clones, so none were deleted."
-            } else if !failures.isEmpty {
-                errorMessage = "Delete failed for \(failures.count) of \(targets.count) clones. "
-                    + failures.prefix(3).joined(separator: " ")
+            let checked = min(batchesChecked * 4, candidates.count)
+            let kept = checked - attempted
+            var messages: [String] = []
+            if listFailed {
+                messages.append("Couldn't list test clones, so \(candidates.count - checked) weren't deleted.")
             }
+            if kept > 0 {
+                messages.append("Kept \(kept) \(kept == 1 ? "clone" : "clones") a test started using.")
+            }
+            if !failures.isEmpty {
+                messages.append("Delete failed for \(failures.count) of \(attempted) clones. "
+                    + failures.prefix(3).joined(separator: " "))
+            }
+            if !messages.isEmpty { errorMessage = messages.joined(separator: " ") }
             await refreshList()
             for clone in candidates { pending[clone.udid] = nil }
             wake()

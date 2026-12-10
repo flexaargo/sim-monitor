@@ -4,11 +4,12 @@ import SwiftUI
 /// The Test Clones header: opens and closes the section, and deletes every shut-down clone.
 struct CloneSectionHeader: View {
     let store: SimulatorStore
-    @State private var isConfirming = false
+    /// The clones the open confirmation names, so it deletes exactly what it said.
+    @State private var confirming: [Simulator]?
 
     var body: some View {
         let deletable = store.deletableClones.count
-        let inUse = store.clones.count(where: \.isRunning)
+        let inUse = store.clones.count { $0.isCloneInUse(among: store.clones) }
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Button {
@@ -32,25 +33,25 @@ struct CloneSectionHeader: View {
                 .accessibilityLabel("Test Clones, \(store.clones.count)")
                 .accessibilityHint(store.showsClones ? "Hides the clones" : "Shows the clones")
                 Spacer()
-                if deletable > 0 && !isConfirming {
-                    Button("Delete \(deletable) Shut-Down…") { isConfirming = true }
+                if deletable > 0 && confirming == nil {
+                    Button("Delete \(deletable) Shut-Down…") { confirming = store.deletableClones }
                         .buttonStyle(.borderless)
                         .font(.caption)
                         .help("Delete the clones no test is using")
                 }
             }
-            if isConfirming {
-                confirmation(count: deletable)
+            if let confirming {
+                confirmation(confirming)
             }
         }
         .padding(.horizontal, 8)
         .padding(.top, 10)
         .padding(.bottom, 2)
-        .onChange(of: deletable) { if deletable == 0 { isConfirming = false } }
     }
 
-    private func confirmation(count: Int) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func confirmation(_ clones: [Simulator]) -> some View {
+        let count = clones.count
+        return VStack(alignment: .leading, spacing: 8) {
             Text(count == 1
                  ? "Delete 1 shut-down test clone? Clones in use by a running test are kept."
                  : "Delete \(count) shut-down test clones? Clones in use by a running test are kept.")
@@ -58,11 +59,11 @@ struct CloneSectionHeader: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
-                Button("Cancel") { isConfirming = false }
+                Button("Cancel") { confirming = nil }
                     .keyboardShortcut(.cancelAction)
                 Button("Delete \(count)", role: .destructive) {
-                    isConfirming = false
-                    store.deleteShutDownClones()
+                    confirming = nil
+                    store.deleteClones(clones)
                 }
                 .buttonStyle(.glassProminent)
                 .tint(.red)
@@ -90,7 +91,8 @@ struct CloneRow: View {
     }
 
     private func content(_ clone: Simulator, pendingLabel: String?) -> some View {
-        let canDelete = clone.state == .shutdown && pendingLabel == nil
+        let isInUse = clone.isCloneInUse(among: store.clones)
+        let canDelete = !isInUse && pendingLabel == nil
         return HStack(spacing: 10) {
             DeviceIcon(family: clone.family, deviceTypeName: clone.deviceTypeName, isRunning: clone.isRunning)
             VStack(alignment: .leading, spacing: 1) {
@@ -111,7 +113,7 @@ struct CloneRow: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            } else if clone.isRunning {
+            } else if isInUse {
                 inUse(clone)
             } else if isConfirming {
                 HStack(spacing: 6) {
@@ -157,12 +159,14 @@ struct CloneRow: View {
             if let usage = store.usage[clone.udid] {
                 Readout(label: "CPU", value: Format.cpu(usage.cpuPercent))
             }
-            Text(clone.state == .booted ? "In use by a test" : clone.state.rawValue)
+            Text(clone.state == .booted || clone.state == .shutdown ? "In use by a test" : clone.state.rawValue)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.green)
         }
         .fixedSize()
-        .help("A running test is using this clone, so it can't be deleted")
+        .help(clone.isRunning
+              ? "A running test is using this clone, so it can't be deleted"
+              : "Another clone of this device is booted, so a test may be about to use this one")
     }
 
     private func subtitle(_ clone: Simulator) -> String {

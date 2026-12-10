@@ -24,7 +24,8 @@ public enum Simctl {
     public static func list(in set: DeviceSet) async throws -> [Simulator] {
         guard let path = set.path else { return try await list() }
         guard FileManager.default.fileExists(atPath: path) else { return [] }
-        return try parseList(try await run(["list", "devices", "-j"], in: set, timeout: listTimeout))
+        // The full list, not just devices, so clones get proper device type and runtime names.
+        return try parseList(try await run(["list", "-j"], in: set, timeout: listTimeout))
     }
 
     public static func parseList(_ data: Data) throws -> [Simulator] {

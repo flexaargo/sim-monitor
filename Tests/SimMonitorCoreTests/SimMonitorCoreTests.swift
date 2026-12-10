@@ -303,3 +303,20 @@ import Testing
     // Never throws or crashes, whether or not simpool has run on this machine.
     _ = SimPool.claims()
 }
+
+@Test func treatsClonesOfABootedDeviceAsInUse() {
+    func clone(_ name: String, _ state: Simulator.State) -> Simulator {
+        Simulator(
+            udid: name, name: name, state: state, runtimeIdentifier: "", runtimeName: "",
+            deviceTypeName: "", family: .iPhone, dataPath: "", dataSize: 0
+        )
+    }
+    let clones = [
+        clone("Clone 1 of A", .booted),
+        clone("Clone 2 of A", .shutdown),
+        clone("Clone 1 of B", .shutdown),
+        clone("Clone 1 of C", .booting),
+        clone("Leftover", .shutdown),
+    ]
+    #expect(clones.map { $0.isCloneInUse(among: clones) } == [true, true, false, true, false])
+}

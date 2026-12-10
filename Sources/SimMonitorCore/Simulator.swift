@@ -81,6 +81,15 @@ public struct Simulator: Identifiable, Hashable, Sendable {
         Self.cloneOrigin(ofName: name)
     }
 
+    /// Whether a parallel-testing clone may belong to a test that's running. A booted one
+    /// does. So may a shut-down one made from the same device as a booted one: xcodebuild
+    /// clones all its workers first and boots them one by one.
+    public func isCloneInUse(among clones: [Simulator]) -> Bool {
+        guard state == .shutdown else { return true }
+        guard let source = cloneOrigin?.source else { return false }
+        return clones.contains { $0.isRunning && $0.cloneOrigin?.source == source }
+    }
+
     static func cloneOrigin(ofName name: String) -> (number: Int, source: String)? {
         guard let match = name.wholeMatch(of: /Clone (\d+) of (.+)/),
               let number = Int(match.1) else { return nil }
