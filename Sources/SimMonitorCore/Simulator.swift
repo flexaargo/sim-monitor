@@ -74,6 +74,43 @@ public struct Simulator: Identifiable, Hashable, Sendable {
     public var isRunning: Bool {
         state == .booted || state == .booting || state == .shuttingDown
     }
+
+    /// For a parallel-testing clone named "Clone 2 of iPhone 18 Pro", the device it was
+    /// cloned from ("iPhone 18 Pro") and its number (2).
+    public var cloneOrigin: (number: Int, source: String)? {
+        Self.cloneOrigin(ofName: name)
+    }
+
+    static func cloneOrigin(ofName name: String) -> (number: Int, source: String)? {
+        guard let match = name.wholeMatch(of: /Clone (\d+) of (.+)/),
+              let number = Int(match.1) else { return nil }
+        let source = match.2.trimmingCharacters(in: .whitespaces)
+        return source.isEmpty ? nil : (number, source)
+    }
+}
+
+/// A folder of simulators that simctl manages separately from the usual one. Every simctl
+/// command for one of its devices has to name it.
+public struct DeviceSet: Hashable, Sendable {
+    /// nil for the default set in ~/Library/Developer/CoreSimulator/Devices.
+    public var path: String?
+
+    public init(path: String?) {
+        self.path = path
+    }
+
+    public static let `default` = DeviceSet(path: nil)
+
+    /// Where `xcodebuild test` keeps the clones it makes for parallel testing.
+    public static let testClones = DeviceSet(
+        path: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Developer/XCTestDevices", isDirectory: true).path
+    )
+
+    /// Goes between `simctl` and the subcommand.
+    var arguments: [String] {
+        path.map { ["--set", $0] } ?? []
+    }
 }
 
 /// CPU and memory used by every process inside one booted simulator.

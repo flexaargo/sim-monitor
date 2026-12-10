@@ -48,6 +48,14 @@ final class SimulatorStore {
     }
     /// Lets each row look up its own simulator, so it always draws the current state.
     private(set) var simulatorsByID: [String: Simulator] = [:]
+    /// Leftover parallel-testing clones from ~/Library/Developer/XCTestDevices. They live in
+    /// their own device set, so they're listed and acted on apart from the rest.
+    private(set) var clones: [Simulator] = [] {
+        didSet { clonesByID = Dictionary(clones.map { ($0.udid, $0) }, uniquingKeysWith: { first, _ in first }) }
+    }
+    private(set) var clonesByID: [String: Simulator] = [:]
+    /// The Test Clones section is open. There can be hundreds, so it starts closed.
+    var showsClones = false
     private(set) var usage: [String: ResourceUsage] = [:]
     /// Progress label per simulator that has an action in flight.
     private(set) var pending: [String: String] = [:]
@@ -121,10 +129,11 @@ final class SimulatorStore {
 
     #if DEBUG
     /// Stops polling and shows fixed data instead, for screenshots.
-    func loadDemoData(simulators: [Simulator], usage: [String: ResourceUsage]) {
+    func loadDemoData(simulators: [Simulator], clones: [Simulator] = [], usage: [String: ResourceUsage]) {
         isDemo = true
         pollTask?.cancel()
         self.simulators = simulators
+        self.clones = clones
         self.usage = usage
         hasLoaded = true
     }
@@ -141,10 +150,18 @@ final class SimulatorStore {
             items.append(.header(section))
             items += simulators.map { .simulator($0.udid) }
         }
+        if !clones.isEmpty {
+            items.append(.header(.clones))
+            if showsClones { items += clones.map { .clone($0.udid) } }
+        }
         return items
     }
     func simulators(in section: ListSection) -> [Simulator] {
-        section == .running ? running : stopped
+        switch section {
+        case .running: running
+        case .stopped: stopped
+        case .clones: clones
+        }
     }
     var selected: [Simulator] { simulators.filter { selection.contains($0.udid) } }
     var running: [Simulator] { simulators.filter(\.isRunning) }
@@ -153,6 +170,10 @@ final class SimulatorStore {
     var unavailableCount: Int { simulators.count { !$0.isAvailable } }
     var totalUsage: ResourceUsage { usage.values.reduce(ResourceUsage(), +) }
     var totalDiskBytes: Int64 { simulators.reduce(0) { $0 + $1.dataSize } }
+    /// Clones that are safe to delete. A booted clone belongs to a test that's running.
+    var deletableClones: [Simulator] {
+        clones.filter { $0.state == .shutdown && pending[$0.udid] == nil }
+    }
 
     // MARK: Polling
 
@@ -168,7 +189,7 @@ final class SimulatorStore {
 
         // The process table is cheap to read, so use it to notice boots and shutdowns
         // right away and only re-run simctl when something changed or the list is stale.
-        let knownRunning = Set(simulators.lazy.filter(\.isRunning).map(\.udid))
+        let knownRunning = Set((simulators + clones).lazy.filter(\.isRunning).map(\.udid))
         let staleAfter: Duration = isVisible ? .seconds(6) : .seconds(30)
         let isStale = lastListRefresh.map { ContinuousClock.now - $0 > staleAfter } ?? true
         if isStale || Set(sample.keys) != knownRunning {
@@ -204,6 +225,9 @@ final class SimulatorStore {
     private func loadList() async {
         guard !isDemo else { return }
         lastListRefresh = .now
+        // The clone set is listed alongside. If it can't be read, the main list still updates
+        // and the clones keep their last known state.
+        async let cloneList = Self.listClones()
         do {
             let list = try await Simctl.list()
             guard !isDemo else { return }
@@ -229,6 +253,13 @@ final class SimulatorStore {
             }
             reportNextListFailure = false
         }
+        if let clones = await cloneList, !isDemo, clones != self.clones {
+            self.clones = clones
+        }
+    }
+
+    private nonisolated static func listClones() async -> [Simulator]? {
+        try? await Simctl.list(in: .testClones)
     }
 
     // MARK: Actions
@@ -417,6 +448,60 @@ final class SimulatorStore {
         }
     }
 
+    /// Deletes one shut-down test clone. A booted one is in use by a test and is left alone.
+    func deleteClone(_ clone: Simulator) {
+        deleteClones([clone])
+    }
+
+    /// Deletes every test clone that's shut down. Booted ones are in use and are left alone.
+    func deleteShutDownClones() {
+        deleteClones(deletableClones)
+    }
+
+    private func deleteClones(_ candidates: [Simulator]) {
+        let candidates = candidates.filter { $0.state == .shutdown && pending[$0.udid] == nil }
+        guard !candidates.isEmpty, !isDemo else { return }
+        for clone in candidates { pending[clone.udid] = SimAction.delete.progressTitle }
+        Task {
+            // A test run may have booted one since the list was read; simctl would shut it
+            // down and delete it from under the test. Check again just before deleting.
+            let current = await Self.listClones()
+            let stillShutDown = Set((current ?? []).filter { $0.state == .shutdown }.map(\.udid))
+            let targets = candidates.filter { stillShutDown.contains($0.udid) }
+            let failures = await withTaskGroup(of: String?.self) { group in
+                // Hundreds at once would swamp CoreSimulator, so a few at a time.
+                var remaining = targets[...]
+                func addNext() {
+                    guard let clone = remaining.popFirst() else { return }
+                    group.addTask {
+                        do {
+                            try await Simctl.delete(clone.udid, in: .testClones)
+                            return nil
+                        } catch {
+                            return "“\(clone.name)”: \(error.localizedDescription)"
+                        }
+                    }
+                }
+                for _ in 0..<4 { addNext() }
+                var failures: [String] = []
+                for await failure in group {
+                    if let failure { failures.append(failure) }
+                    addNext()
+                }
+                return failures
+            }
+            if current == nil {
+                errorMessage = "Couldn't list test clones, so none were deleted."
+            } else if !failures.isEmpty {
+                errorMessage = "Delete failed for \(failures.count) of \(targets.count) clones. "
+                    + failures.prefix(3).joined(separator: " ")
+            }
+            await refreshList()
+            for clone in candidates { pending[clone.udid] = nil }
+            wake()
+        }
+    }
+
     func deleteUnavailable() {
         Task {
             do {
@@ -478,9 +563,15 @@ final class SimulatorStore {
 }
 
 enum ListSection: String {
-    case running, stopped
+    case running, stopped, clones
 
-    var title: String { self == .running ? "Running" : "Shut Down" }
+    var title: String {
+        switch self {
+        case .running: "Running"
+        case .stopped: "Shut Down"
+        case .clones: "Test Clones"
+        }
+    }
 }
 
 /// One line of the list. Headers and rows share a single flat sequence so a simulator that
@@ -488,11 +579,12 @@ enum ListSection: String {
 enum ListItem: Identifiable, Hashable {
     case header(ListSection)
     case simulator(String)
+    case clone(String)
 
     var id: String {
         switch self {
         case .header(let section): "section:\(section.rawValue)"
-        case .simulator(let udid): udid
+        case .simulator(let udid), .clone(let udid): udid
         }
     }
 }

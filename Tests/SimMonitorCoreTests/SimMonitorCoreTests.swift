@@ -180,3 +180,90 @@ import Testing
     let runtimes = try await Simctl.runtimes()
     #expect(runtimes.allSatisfy { !$0.identifier.isEmpty && !$0.platform.isEmpty })
 }
+
+// MARK: - Test clones
+
+/// `simctl --set ~/Library/Developer/XCTestDevices list devices -j` has only `devices`:
+/// no runtimes or device types to look names up in.
+@Test func parsesTheTestCloneSet() throws {
+    let json = """
+    {
+      "devices" : {
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-2" : [
+          {
+            "dataPath" : "/Users/me/Library/Developer/XCTestDevices/CCCC/data",
+            "dataPathSize" : 4096,
+            "logPath" : "/Users/me/Library/Logs/CoreSimulator/CCCC",
+            "udid" : "CCCC",
+            "isAvailable" : true,
+            "deviceTypeIdentifier" : "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro",
+            "state" : "Booted",
+            "name" : "Clone 2 of Anvil Tests"
+          },
+          {
+            "dataPath" : "/Users/me/Library/Developer/XCTestDevices/DDDD/data",
+            "udid" : "DDDD",
+            "isAvailable" : true,
+            "deviceTypeIdentifier" : "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11",
+            "state" : "Shutdown",
+            "name" : "Clone 10 of agent-t3-1234-tests"
+          }
+        ],
+        "com.apple.CoreSimulator.SimRuntime.watchOS-27-2" : [],
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4" : []
+      }
+    }
+    """
+    let clones = try Simctl.parseList(Data(json.utf8))
+    #expect(clones.map(\.udid) == ["CCCC", "DDDD"])
+
+    let booted = clones[0]
+    #expect(booted.state == .booted)
+    #expect(booted.isRunning)
+    #expect(booted.runtimeName == "iOS 27.2")
+    #expect(booted.deviceTypeName == "iPhone 18 Pro")
+    #expect(booted.family == .iPhone)
+    #expect(booted.devicePath == "/Users/me/Library/Developer/XCTestDevices/CCCC")
+    #expect(booted.cloneOrigin?.number == 2)
+    #expect(booted.cloneOrigin?.source == "Anvil Tests")
+
+    let shutDown = clones[1]
+    #expect(shutDown.state == .shutdown)
+    #expect(!shutDown.isRunning)
+    #expect(shutDown.family == .iPad)
+    #expect(shutDown.cloneOrigin?.number == 10)
+    #expect(shutDown.cloneOrigin?.source == "agent-t3-1234-tests")
+}
+
+@Test func readsWhereACloneCameFrom() {
+    #expect(Simulator.cloneOrigin(ofName: "Clone 1 of iPhone 18 Pro")?.source == "iPhone 18 Pro")
+    #expect(Simulator.cloneOrigin(ofName: "Clone 3 of Clone 1 of X")?.source == "Clone 1 of X")
+    #expect(Simulator.cloneOrigin(ofName: "iPhone 18 Pro") == nil)
+    #expect(Simulator.cloneOrigin(ofName: "Clone of iPhone") == nil)
+    #expect(Simulator.cloneOrigin(ofName: "My Clone 2 of X") == nil)
+}
+
+@Test func namesTheDeviceSetBeforeTheSubcommand() {
+    #expect(DeviceSet.default.arguments.isEmpty)
+    let clones = DeviceSet.testClones
+    #expect(clones.path?.hasSuffix("/Library/Developer/XCTestDevices") == true)
+    #expect(clones.arguments == ["--set", clones.path!])
+}
+
+@Test func aMissingDeviceSetHasNoDevices() async throws {
+    let path = FileManager.default.temporaryDirectory
+        .appendingPathComponent("SimMonitor-missing-set-\(UUID().uuidString)").path
+    #expect(try await Simctl.list(in: DeviceSet(path: path)).isEmpty)
+    // simctl would have created it if asked.
+    #expect(!FileManager.default.fileExists(atPath: path))
+}
+
+@Test func listsTheRealTestCloneSet() async throws {
+    let clones = try await Simctl.list(in: .testClones)
+    #expect(clones.allSatisfy { $0.devicePath.contains("/XCTestDevices/") })
+}
+
+@Test func extractsUDIDFromACloneLaunchd() {
+    let args = "launchd_sim /Users/me/Library/Developer/XCTestDevices/a7ddad07-460a-436f-8579-52080559dec2/data/var/run/launchd_bootstrap.plist"
+    #expect(ProcessSampler.udid(inLaunchdArguments: args) == "A7DDAD07-460A-436F-8579-52080559DEC2")
+}

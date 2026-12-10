@@ -175,7 +175,7 @@ private struct SimulatorList: View {
     let store: SimulatorStore
 
     var body: some View {
-        if store.simulators.isEmpty {
+        if store.simulators.isEmpty && store.clones.isEmpty {
             ContentUnavailableView {
                 Label(store.hasLoaded ? "No Simulators" : "Loading…", systemImage: "iphone.gen3")
             } description: {
@@ -198,10 +198,14 @@ private struct SimulatorList: View {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(store.listItems) { item in
                             switch item {
+                            case .header(.clones):
+                                CloneSectionHeader(store: store)
                             case .header(let section):
                                 header(section)
                             case .simulator(let udid):
                                 SimulatorRow(udid: udid, store: store)
+                            case .clone(let udid):
+                                CloneRow(udid: udid, store: store)
                             }
                         }
                     }

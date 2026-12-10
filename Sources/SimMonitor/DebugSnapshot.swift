@@ -11,6 +11,7 @@ import SwiftUI
 /// - `SIMMONITOR_DEMO=1` replaces the real simulators with sample data.
 /// - `SIMMONITOR_EXPAND=<n>` expands the nth row, `SIMMONITOR_SELECT=<n>` selects the first n.
 /// - `SIMMONITOR_NEW=1` shows the New Simulator form.
+/// - `SIMMONITOR_CLONES=1` adds sample test clones to the demo data and opens their section.
 /// - `SIMMONITOR_KEYS` types keys into it: `d`/`u` arrows, `S` shift-down, `s` space, `r` return.
 @MainActor
 enum Snapshot {
@@ -24,7 +25,13 @@ enum Snapshot {
 
         Task {
             if environment["SIMMONITOR_DEMO"] != nil {
-                store.loadDemoData(simulators: DemoData.simulators, usage: DemoData.usage)
+                let clones = environment["SIMMONITOR_CLONES"] != nil
+                store.loadDemoData(
+                    simulators: clones ? Array(DemoData.simulators.prefix(4)) : DemoData.simulators,
+                    clones: clones ? DemoData.clones : [],
+                    usage: DemoData.usage
+                )
+                store.showsClones = clones
             } else {
                 try? await Task.sleep(for: .seconds(2))
             }
@@ -156,6 +163,21 @@ private enum DemoData {
             runtimeIdentifier: device.3, runtimeName: device.3, deviceTypeName: device.1, family: device.2,
             dataPath: "/Users/you/Library/Developer/CoreSimulator/Devices/\(udid(index))/data",
             dataSize: device.5, lastUsedAt: Date.now.addingTimeInterval(-Double(index + 1) * 2_700)
+        )
+    }
+
+    static let clones: [Simulator] = [
+        ("Clone 1 of Anvil Tests", "iPhone 18 Pro", Simulator.Family.iPhone, true),
+        ("Clone 2 of Anvil Tests", "iPhone 18 Pro", .iPhone, false),
+        ("Clone 3 of Anvil Tests", "iPhone 18 Pro", .iPhone, false),
+        ("Clone 1 of agent-t3-8c41f2-tests", "iPad Air 11-inch (M4)", .iPad, false),
+        ("Clone 2 of agent-t3-8c41f2-tests", "iPad Air 11-inch (M4)", .iPad, false),
+    ].enumerated().map { index, clone in
+        let id = udid(index + 40)
+        return Simulator(
+            udid: id, name: clone.0, state: clone.3 ? .booted : .shutdown,
+            runtimeIdentifier: "iOS 27.2", runtimeName: "iOS 27.2", deviceTypeName: clone.1, family: clone.2,
+            dataPath: "/Users/you/Library/Developer/XCTestDevices/\(id)/data", dataSize: 0
         )
     }
 

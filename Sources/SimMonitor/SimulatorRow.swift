@@ -318,7 +318,7 @@ private struct SimulatorRowContent: View {
 
 // MARK: - Pieces
 
-private struct DeviceIcon: View {
+struct DeviceIcon: View {
     let family: Simulator.Family
     let deviceTypeName: String
     let isRunning: Bool
@@ -355,7 +355,7 @@ private struct DeviceIcon: View {
     }
 }
 
-private struct Readout: View {
+struct Readout: View {
     let label: String
     let value: String
 

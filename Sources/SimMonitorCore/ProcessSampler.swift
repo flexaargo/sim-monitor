@@ -110,7 +110,8 @@ public struct ProcessSampler: Sendable {
     }
 
     /// Reads the process's argument block and pulls the device UDID out of
-    /// `.../CoreSimulator/Devices/<UDID>/data/var/run/launchd_bootstrap.plist`.
+    /// `.../CoreSimulator/Devices/<UDID>/data/var/run/launchd_bootstrap.plist`, or
+    /// `.../XCTestDevices/<UDID>/data/...` for a parallel-testing clone.
     private static func simulatorUDID(forLaunchd pid: pid_t) -> String? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
@@ -122,7 +123,7 @@ public struct ProcessSampler: Sendable {
     }
 
     static func udid(inLaunchdArguments text: String) -> String? {
-        guard let match = text.firstMatch(of: /\/Devices\/([0-9A-Fa-f-]{36})\/data/) else { return nil }
+        guard let match = text.firstMatch(of: /\/(?:XCTest)?Devices\/([0-9A-Fa-f-]{36})\/data/) else { return nil }
         return String(match.1).uppercased()
     }
 }

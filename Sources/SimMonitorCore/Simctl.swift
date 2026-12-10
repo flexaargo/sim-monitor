@@ -18,6 +18,15 @@ public enum Simctl {
         try parseList(try await run(["list", "-j"], timeout: listTimeout))
     }
 
+    /// Lists the devices in another device set, such as the one `xcodebuild test` keeps its
+    /// parallel-testing clones in. A set whose folder doesn't exist has no devices; simctl
+    /// isn't asked, since it would create the folder.
+    public static func list(in set: DeviceSet) async throws -> [Simulator] {
+        guard let path = set.path else { return try await list() }
+        guard FileManager.default.fileExists(atPath: path) else { return [] }
+        return try parseList(try await run(["list", "devices", "-j"], in: set, timeout: listTimeout))
+    }
+
     public static func parseList(_ data: Data) throws -> [Simulator] {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -134,15 +143,15 @@ public enum Simctl {
     }
 
     /// Shuts the device down. A device that is already shut down counts as success.
-    public static func shutdown(_ udid: String) async throws {
-        try await run(["shutdown", udid], toleratingState: "Shutdown")
+    public static func shutdown(_ udid: String, in set: DeviceSet = .default) async throws {
+        try await run(["shutdown", udid], in: set, toleratingState: "Shutdown")
     }
 
     /// Other tools boot and shut down simulators too, so by the time a command runs the
     /// device may already be where we wanted it. simctl reports that as a failure.
-    private static func run(_ arguments: [String], toleratingState state: String) async throws {
+    private static func run(_ arguments: [String], in set: DeviceSet = .default, toleratingState state: String) async throws {
         do {
-            try await run(arguments)
+            try await run(arguments, in: set)
         } catch let error as SimctlError where isAlreadyInState(state, message: error.message) {
             return
         }
@@ -162,8 +171,8 @@ public enum Simctl {
         try await run(["erase", udid])
     }
 
-    public static func delete(_ udid: String) async throws {
-        try await run(["delete", udid])
+    public static func delete(_ udid: String, in set: DeviceSet = .default) async throws {
+        try await run(["delete", udid], in: set)
     }
 
     public static func deleteUnavailable() async throws {
@@ -178,8 +187,8 @@ public enum Simctl {
     public static let actionTimeout: Duration = .seconds(180)
 
     @discardableResult
-    public static func run(_ arguments: [String], timeout: Duration = actionTimeout) async throws -> Data {
-        try await runTool("/usr/bin/xcrun", ["simctl"] + arguments, timeout: timeout)
+    public static func run(_ arguments: [String], in set: DeviceSet = .default, timeout: Duration = actionTimeout) async throws -> Data {
+        try await runTool("/usr/bin/xcrun", ["simctl"] + set.arguments + arguments, timeout: timeout)
     }
 
     /// Runs a tool and returns what it printed. Gives up and kills it after `timeout`,
