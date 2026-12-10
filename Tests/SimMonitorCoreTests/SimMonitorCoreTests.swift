@@ -267,3 +267,39 @@ import Testing
     let args = "launchd_sim /Users/me/Library/Developer/XCTestDevices/a7ddad07-460a-436f-8579-52080559dec2/data/var/run/launchd_bootstrap.plist"
     #expect(ProcessSampler.udid(inLaunchdArguments: args) == "A7DDAD07-460A-436F-8579-52080559DEC2")
 }
+
+// MARK: - Simulator pool
+
+@Test func parsesPoolClaims() throws {
+    let json = """
+    {
+      "devices": {
+        "2a857018-bb12-4b54-b9a7-a46675aa30b7": {
+          "booted_by_pool": true, "created_at": 1796925620, "last_used": 1796925634, "managed": true,
+          "claim": {"owner": "sim-monitor@main", "status": "ready", "claimed_at": 1796925000,
+                    "expires_at": 1796928600, "note": ""}
+        },
+        "BF99E786-DB3D-47DD-99A2-F811A1407D03": {
+          "booted_by_pool": false, "claim": null, "created_at": 1796925593, "last_used": 1796926326, "managed": true
+        },
+        "CCCCCCCC-0000-0000-0000-000000000000": {
+          "claim": {"owner": "old@branch", "status": "ready", "claimed_at": 1, "expires_at": 2}
+        }
+      }
+    }
+    """
+    let now = Date(timeIntervalSince1970: 1796926200)
+    let claims = try SimPool.parseClaims(Data(json.utf8), at: now)
+    // Unclaimed and expired devices are left out, and UDIDs match simctl's uppercase.
+    #expect(Array(claims.keys) == ["2A857018-BB12-4B54-B9A7-A46675AA30B7"])
+    let claim = try #require(claims["2A857018-BB12-4B54-B9A7-A46675AA30B7"])
+    #expect(claim.owner == "sim-monitor@main")
+    #expect(claim.note == nil)
+    #expect(claim.minutesLeft(at: now) == 40)
+    #expect(claim.minutesLeft(at: now.addingTimeInterval(7200)) == 0)
+}
+
+@Test func readsTheRealPoolStateIfThereIsOne() {
+    // Never throws or crashes, whether or not simpool has run on this machine.
+    _ = SimPool.claims()
+}

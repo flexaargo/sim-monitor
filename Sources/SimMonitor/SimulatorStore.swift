@@ -54,6 +54,8 @@ final class SimulatorStore {
         didSet { clonesByID = Dictionary(clones.map { ($0.udid, $0) }, uniquingKeysWith: { first, _ in first }) }
     }
     private(set) var clonesByID: [String: Simulator] = [:]
+    /// Leases from the shared `simpool` pool, keyed by UDID. Empty when the pool isn't in use.
+    private(set) var poolClaims: [String: PoolClaim] = [:]
     /// The Test Clones section is open. There can be hundreds, so it starts closed.
     var showsClones = false
     private(set) var usage: [String: ResourceUsage] = [:]
@@ -129,11 +131,15 @@ final class SimulatorStore {
 
     #if DEBUG
     /// Stops polling and shows fixed data instead, for screenshots.
-    func loadDemoData(simulators: [Simulator], clones: [Simulator] = [], usage: [String: ResourceUsage]) {
+    func loadDemoData(
+        simulators: [Simulator], clones: [Simulator] = [], poolClaims: [String: PoolClaim] = [:],
+        usage: [String: ResourceUsage]
+    ) {
         isDemo = true
         pollTask?.cancel()
         self.simulators = simulators
         self.clones = clones
+        self.poolClaims = poolClaims
         self.usage = usage
         hasLoaded = true
     }
@@ -256,6 +262,9 @@ final class SimulatorStore {
         if let clones = await cloneList, !isDemo, clones != self.clones {
             self.clones = clones
         }
+        // A small JSON file, cheap to read with every list.
+        let claims = SimPool.claims()
+        if !isDemo, claims != poolClaims { poolClaims = claims }
     }
 
     private nonisolated static func listClones() async -> [Simulator]? {

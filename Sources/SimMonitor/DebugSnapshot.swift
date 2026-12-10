@@ -29,6 +29,7 @@ enum Snapshot {
                 store.loadDemoData(
                     simulators: clones ? Array(DemoData.simulators.prefix(4)) : DemoData.simulators,
                     clones: clones ? DemoData.clones : [],
+                    poolClaims: clones ? DemoData.poolClaims : [:],
                     usage: DemoData.usage
                 )
                 store.showsClones = clones
@@ -180,6 +181,10 @@ private enum DemoData {
             dataPath: "/Users/you/Library/Developer/XCTestDevices/\(id)/data", dataSize: 0
         )
     }
+
+    static let poolClaims: [String: PoolClaim] = [
+        udid(0): PoolClaim(owner: "sim-monitor@t3/pool-claims", expiresAt: .now.addingTimeInterval(42 * 60 + 30)),
+    ]
 
     static let usage: [String: ResourceUsage] = Dictionary(
         uniqueKeysWithValues: devices.enumerated().filter { $0.element.4 }.map { index, device in

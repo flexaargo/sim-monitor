@@ -13,6 +13,7 @@ struct SimulatorRow: View {
                 simulator: simulator,
                 usage: store.usage[udid],
                 pendingLabel: store.pending[udid],
+                poolClaim: store.poolClaims[udid],
                 isExpanded: !store.isSelecting && store.expandedID == udid,
                 isHighlighted: store.highlightedID == udid,
                 isSelecting: store.isSelecting,
@@ -28,6 +29,8 @@ private struct SimulatorRowContent: View {
     let simulator: Simulator
     let usage: ResourceUsage?
     let pendingLabel: String?
+    /// A `simpool` lease on this simulator.
+    let poolClaim: PoolClaim?
     let isExpanded: Bool
     let isHighlighted: Bool
     let isSelecting: Bool
@@ -96,6 +99,9 @@ private struct SimulatorRowContent: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                        if let poolClaim {
+                            PoolClaimLabel(claim: poolClaim)
+                        }
                     }
                     Spacer(minLength: 8)
                     trailingReadout
@@ -168,6 +174,12 @@ private struct SimulatorRowContent: View {
         VStack(alignment: .leading, spacing: 10) {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 5) {
                 DetailRow(label: "Status") { Text(statusText) }
+                if let poolClaim {
+                    DetailRow(label: "Pool") {
+                        Text(poolClaim.note.map { "\(poolClaim.owner) — \($0)" } ?? poolClaim.owner)
+                            .textSelection(.enabled)
+                    }
+                }
                 DetailRow(label: "On Disk") { Text(Format.disk(simulator.dataSize)) }
                 if let lastUsed = simulator.lastUsedAt {
                     DetailRow(label: "Last Used") {
@@ -426,5 +438,27 @@ private struct CopyableValue<Extra: View>: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
         .controlSize(.small)
+    }
+}
+
+/// "Claimed by repo@branch · 42 min left", for a simulator leased from the shared pool.
+private struct PoolClaimLabel: View {
+    let claim: PoolClaim
+
+    var body: some View {
+        // The lease counts down in whole minutes.
+        TimelineView(.everyMinute) { context in
+            Label {
+                Text("\(claim.owner) · \(claim.minutesLeft(at: context.date)) min left")
+            } icon: {
+                Image(systemName: "person.badge.clock")
+            }
+            .font(.caption)
+            .foregroundStyle(.tint)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help("Leased from the shared simulator pool by \(claim.owner)")
+            .accessibilityLabel("Claimed in the simulator pool by \(claim.owner), \(claim.minutesLeft(at: context.date)) minutes left")
+        }
     }
 }
